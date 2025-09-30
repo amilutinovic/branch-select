@@ -1,11 +1,17 @@
 #include "BranchToSelect.h"
 
+#include "llvm/IR/Instruction.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Function.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/IRBuilder.h"
-#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Value.h"
 #include "llvm/IR/PassManager.h"
+
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
+
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -20,7 +26,7 @@ static bool isTriviallyMovable(Instruction *I) {
 
 static bool hasSideEffects(Instruction *I) {
     if (I->mayWriteToMemory() || I->mayReadFromMemory()) return true;
-    if (isa<TerminatorInst>(I)) return true;
+    if (I->isTerminator()) return true;       // <-- LLVM 14 compatible
     if (isa<CallInst>(I) || isa<InvokeInst>(I)) return true;
     return false;
 }
@@ -45,7 +51,7 @@ PreservedAnalyses BranchToSelectPass::run(Function &F, FunctionAnalysisManager &
         if (!TBr || !EBr || !TBr->isUnconditional() || !EBr->isUnconditional())
             continue;
         BasicBlock *MergeBB = TBr->getSuccessor(0);
-        //utvrdjujemo da li oba idu u isti merge blok
+        // utvrdjujemo da li oba idu u isti merge blok
         if (MergeBB != EBr->getSuccessor(0)) continue;
 
         if(llvm::pred_size(MergeBB) != 2) continue;
@@ -72,7 +78,7 @@ PreservedAnalyses BranchToSelectPass::run(Function &F, FunctionAnalysisManager &
         Instruction *ThenInst = dyn_cast<Instruction>(ThenVal);
         Instruction *ElseInst = dyn_cast<Instruction>(ElseVal);
 
-        //proveravamo da li je ok za premestanje
+        // proveravamo da li je ok za premestanje
         bool thenOK = isa<Constant>(ThenVal) ||
                       (ThenInst && isTriviallyMovable(ThenInst) && !hasSideEffects(ThenInst) && ThenInst->hasOneUse());
         bool elseOK = isa<Constant>(ElseVal) ||
@@ -97,7 +103,7 @@ PreservedAnalyses BranchToSelectPass::run(Function &F, FunctionAnalysisManager &
             ToErase.push_back(ElseInst);
         }
 
-        //zamenjujemo phi sa select
+        // zamenjujemo phi sa select
         Value *Sel = B.CreateSelect(Cond, NewThenVal, NewElseVal, "branch_to_select");
         Phi->replaceAllUsesWith(Sel);
         ToErase.push_back(Phi);
@@ -105,7 +111,7 @@ PreservedAnalyses BranchToSelectPass::run(Function &F, FunctionAnalysisManager &
         LLVM_DEBUG(dbgs() << "zamenjeno PHI sa select\n");
         Changed = true;
     }
-    //brisanje
+    // brisanje
     for (Instruction *I : ToErase)
         if (I->use_empty()) I->eraseFromParent();
 
@@ -115,9 +121,11 @@ PreservedAnalyses BranchToSelectPass::run(Function &F, FunctionAnalysisManager &
 // registracija plugina
 extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo llvmGetPassPluginInfo() {
     return {LLVM_PLUGIN_API_VERSION, "BranchToSelectPass", "0.1",
-        [](PassBuilder &PB) {
+        [](llvm::PassBuilder &PB) {
             PB.registerPipelineParsingCallback(
-                [](StringRef Name, FunctionPassManager &FPM, ArrayRef<PassBuilder::PipelineElement>) {
+                [](llvm::StringRef Name,
+                   llvm::FunctionPassManager &FPM,
+                   llvm::ArrayRef<llvm::PassBuilder::PipelineElement>) {
                     if (Name == "branch-to-select") {
                         FPM.addPass(BranchToSelectPass());
                         return true;
@@ -126,3 +134,4 @@ extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo llvmGetPassPluginIn
                 });
         }};
 }
+
